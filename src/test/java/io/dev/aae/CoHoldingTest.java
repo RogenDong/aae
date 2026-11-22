@@ -220,11 +220,13 @@ class CoHoldingTest {
     @ParameterizedTest
     @CsvSource({"g,-1,0", "d,1,1"})
     void releasingCoHolderAllowsTranslationOrRotation(String motion, long x, long y) {
+        // 本用例只验证共持释放；关闭基座扫掠，避免把基座路径碰撞混入断言。
         OrthogonalSimulator simulator = simulator(
                 List.of(arm(1, 0, Direction.WEST, 1, "fr"),
                         arm(0, 1, Direction.NORTH, 1, "f" + motion)),
                 List.of(TrackBuilder.start(0, 1).west().noLoop()),
                 InputSpec.single(ORIGIN, ATOM));
+        simulator.setBaseCollisionEnabled(false);
         simulator.step();
         long entity = simulator.entityAt(ORIGIN);
 

@@ -85,11 +85,14 @@ class OrthogonalSimulatorTest {
     @ParameterizedTest
     @CsvSource({"2,t", "1,."})
     void overlappingMechanismDestinationsHaltAndRollBack(long rightX, String rightProgram) {
+        // 即使关闭两种扫掠检测，基座也不能同时到达同一格，或到达另一个静止基座所在的格。
         TrackSpec track = TrackBuilder.start(0, 0).east().east().noLoop();
         OrthogonalSimulator simulator = simulator(
                 List.of(track),
                 mechanism(0, 0, Direction.NORTH, "g"),
                 mechanism(rightX, 0, Direction.SOUTH, rightProgram));
+        simulator.setMoleculeCollisionEnabled(false);
+        simulator.setBaseCollisionEnabled(false);
 
         simulator.step();
 
@@ -103,18 +106,51 @@ class OrthogonalSimulatorTest {
                 simulator.mechanisms());
     }
 
-    @Test
-    void mechanismsMaySwapPositionsInOneCycle() {
+    @ParameterizedTest
+    @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+    void mechanismSwapDependsOnlyOnBaseCollisionSwitch(boolean moleculeCollision, boolean baseCollision) {
+        // 对向基座换位时终点不重叠，只有途中相撞，因此只受基座扫掠开关控制。
         TrackSpec track = TrackBuilder.start(0, 0).east().noLoop();
         OrthogonalSimulator simulator = simulator(
                 List.of(track),
                 mechanism(0, 0, Direction.NORTH, "g"),
                 mechanism(1, 0, Direction.NORTH, "t"));
+        simulator.setMoleculeCollisionEnabled(moleculeCollision);
+        simulator.setBaseCollisionEnabled(baseCollision);
+        List<MechanismView> before = simulator.mechanisms();
 
         simulator.step();
 
-        assertEquals(new GridPoint(1, 0), simulator.mechanism(0).position());
-        assertEquals(new GridPoint(0, 0), simulator.mechanism(1).position());
+        assertEquals(1, simulator.cycle());
+        assertEquals(baseCollision, simulator.isHalted());
+        if (baseCollision) {
+            assertEquals(1, simulator.warnings().size());
+            assertTrue(simulator.warnings().get(0).contains("base collision"));
+            assertEquals(before, simulator.mechanisms());
+        } else {
+            assertTrue(simulator.warnings().isEmpty());
+            assertEquals(new GridPoint(1, 0), simulator.mechanism(0).position());
+            assertEquals(new GridPoint(0, 0), simulator.mechanism(1).position());
+        }
+    }
+
+    @Test
+    void collisionSwitchesDefaultToEnabledAndResetPreservesTheirSettings() {
+        // 分别关闭其中一个开关再重置，确认配置互不影响且不会被恢复成默认值。
+        OrthogonalSimulator simulator = simulator();
+        assertTrue(simulator.isMoleculeCollisionEnabled());
+        assertTrue(simulator.isBaseCollisionEnabled());
+
+        simulator.setMoleculeCollisionEnabled(false);
+        simulator.reset();
+        assertFalse(simulator.isMoleculeCollisionEnabled());
+        assertTrue(simulator.isBaseCollisionEnabled());
+
+        simulator.setMoleculeCollisionEnabled(true);
+        simulator.setBaseCollisionEnabled(false);
+        simulator.reset();
+        assertTrue(simulator.isMoleculeCollisionEnabled());
+        assertFalse(simulator.isBaseCollisionEnabled());
     }
 
     @Test
@@ -338,6 +374,66 @@ class OrthogonalSimulatorTest {
         assertEquals(origin, simulator.mechanism(0).position());
         assertEquals(1, simulator.cycle());
     }
+
+    @ParameterizedTest
+    @CsvSource({"0", "9007199254740992"})
+    void oppositeRotationsUseTheSameProgressAtDistinctPivots(long offset) {
+        // 两个原子的 y 始终相同；相向的两条圆弧中途相交，右侧整体再移两格就不会相撞。
+        var clockwise = new MotionSweep.Collider(MotionSweep.Path.arc(new GridPoint(offset + 2, 0),
+                new GridPoint(offset, 2), new GridPoint(offset, 0), 1), MotionSweep.TRANSIENT_ATOM_RADIUS);
+        var counterClockwise = new MotionSweep.Collider(MotionSweep.Path.arc(new GridPoint(offset + 1, 0),
+                new GridPoint(offset + 3, 2), new GridPoint(offset + 3, 0), -1), MotionSweep.TRANSIENT_ATOM_RADIUS);
+        var separated = new MotionSweep.Collider(MotionSweep.Path.arc(new GridPoint(offset + 3, 0),
+                new GridPoint(offset + 5, 2), new GridPoint(offset + 5, 0), -1), MotionSweep.TRANSIENT_ATOM_RADIUS);
+        assertTrue(MotionSweep.collides(clockwise, counterClockwise));
+        assertTrue(MotionSweep.collides(counterClockwise, clockwise));
+        assertFalse(MotionSweep.collides(clockwise, separated));
+    }
+
+    @Test
+    void largeArcAndTranslationCanCollideVeryCloseToTheStart() {
+        // 大半径圆弧很早就扫过平移原子；起点和终点都分离，不能只采固定几个时刻。
+        long radius = 1_000_000_000_000L;
+        var arc = new MotionSweep.Collider(MotionSweep.Path.arc(new GridPoint(radius, 0),
+                new GridPoint(0, radius), new GridPoint(0, 0), 1), MotionSweep.TRANSIENT_ATOM_RADIUS);
+        var line = new MotionSweep.Collider(MotionSweep.Path.line(new GridPoint(radius, 1),
+                new GridPoint(radius + 1, 1)), MotionSweep.TRANSIENT_ATOM_RADIUS);
+        assertTrue(MotionSweep.collides(arc, line));
+    }
+
+    @Test
+    void longMoleculeTranslatesAsOneRigidGroup() {
+        // 竖直分子链向东平移，终点均为空；验证每个原子都完成移动且不会误报内部碰撞。
+        int atomCount = 1_000;
+        List<AtomPlacement> atoms = new ArrayList<>(atomCount);
+        for (int i = 0; i < atomCount; i++) {
+            Atom atom = Atom.of(i);
+            if (i > 0) {
+                atom = atom.withBond(Direction.NORTH, 1);
+            }
+            if (i + 1 < atomCount) {
+                atom = atom.withBond(Direction.SOUTH, 1);
+            }
+            atoms.add(AtomPlacement.of(0, i, atom));
+        }
+        InputSpec input = new InputSpec(1, atoms);
+        OrthogonalSimulator simulator = new OrthogonalSimulator(new SimulationPlan(
+                List.of(mechanism(0, -1, Direction.SOUTH, "fg")),
+                List.of(new TrackSpec(new GridPoint(0, -1), new GridPoint(1, -1))), List.of(input), List.of(), 1));
+        simulator.init();
+        simulator.step();
+        assertFalse(simulator.isHalted());
+        assertEquals(atomCount, simulator.heldEntities(0).size());
+
+        simulator.step();
+
+        assertFalse(simulator.isHalted());
+        assertEquals(atomCount, simulator.boardSize());
+        for (int i = 0; i < atomCount; i++) {
+            assertEquals(atoms.get(i).atom(), simulator.atomAt(new GridPoint(1, i)));
+        }
+    }
+
     private static OrthogonalSimulator simulator(MechanismSpec... mechanisms) {
         return new OrthogonalSimulator(SimulationPlan.of(mechanisms));
     }

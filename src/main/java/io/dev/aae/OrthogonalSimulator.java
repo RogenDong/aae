@@ -43,7 +43,9 @@ import java.util.stream.Collectors;
  * 状态（含符文实例状态、延迟产物队列与库存余量）、把模拟器标记为 {@code halted}，并把同一个
  * 异常对象原样抛给调用方。</p>
  *
- * <p>停机是确定性的业务规则，不是碰撞检测：一旦停机，后续 {@link #step()} 和
+ * <p>分子和机构基座的连续碰撞检查默认开启，可分别关闭；普通原子、机械臂基座和半周期新原子的碰撞半径分别为
+ * 0.375、0.25 和 0.1875 格；有界棋盘始终检查分子扫掠范围。
+ * 一旦停机，后续 {@link #step()} 和
  * {@link #run(long)} 不再推进任何状态，{@link #reset()} 才能恢复运行。</p>
  *
  * <p>符文的实例状态、执行上下文与半周期棋盘视图由包级私有的 {@link GlyphRuntime} 持有；
@@ -59,6 +61,8 @@ public final class OrthogonalSimulator {
     /** 棋盘坐标范围：无限或原点在西北角的有界棋盘。 */
     private final BoardLimit boardLimit;
     private final String layoutViolation;
+    private boolean moleculeCollisionEnabled = true;
+    private boolean baseCollisionEnabled = true;
     /** 机械臂的坐标 x */
     private final long[] x;
     /** 机械臂的坐标 y */
@@ -235,6 +239,26 @@ public final class OrthogonalSimulator {
         return boardLimit;
     }
 
+    /** 是否检查原子之间的扫掠碰撞；默认开启。 */
+    public boolean isMoleculeCollisionEnabled() {
+        return moleculeCollisionEnabled;
+    }
+
+    /** 设置后续周期是否检查原子之间的扫掠碰撞；不影响终点占位或越界检查。 */
+    public void setMoleculeCollisionEnabled(boolean enabled) {
+        moleculeCollisionEnabled = enabled;
+    }
+
+    /** 是否检查基座之间及基座与原子之间的扫掠碰撞；默认开启。 */
+    public boolean isBaseCollisionEnabled() {
+        return baseCollisionEnabled;
+    }
+
+    /** 设置后续周期是否检查涉及基座的扫掠碰撞；不影响终点占位或越界检查。 */
+    public void setBaseCollisionEnabled(boolean enabled) {
+        baseCollisionEnabled = enabled;
+    }
+
     /**
      * 本次运行使用的原料/产品库存。
      *
@@ -368,6 +392,7 @@ public final class OrthogonalSimulator {
      * {@link GlyphExecutionException} 并回滚整个周期。</p>
      */
     private void runHalfCycle(GlyphPhase phase) {
+        long firstNewEntity = nextEntityId;
         List<MechanismSpec> mechanisms = plan.mechanisms();
 
         // 1. 解码：同一周期、同一条指令带语义。
@@ -443,9 +468,12 @@ public final class OrthogonalSimulator {
             glyphs.clearJustClaimed();
             return;
         }
-        if (phase.isSecondHalf() && !checkRuntimeOverlaps(changes)) {
-            glyphs.clearJustClaimed();
-            return;
+        if (phase.isSecondHalf()) {
+            if (!checkRuntimeOverlaps(changes)) {
+                glyphs.clearJustClaimed();
+                return;
+            }
+            checkMotionSweeps(changes, intentsByEntity, firstNewEntity);
         }
 
         // 7. 提交机构状态。
@@ -481,11 +509,15 @@ public final class OrthogonalSimulator {
         glyphs.clearJustClaimed();
 
         // 9. 输入生产：从库存取原料，模板任一格冲突或原料不足就整份跳过。
+        long firstInputEntity = nextEntityId;
         spawnInputs();
+        checkProducedBaseOverlaps(firstInputEntity);
 
         // 10. 符文阶段：换用本半周期的棋盘视图（半周期内全部符文共用同一个视图），按计划
         //     顺序执行全部符文；后一个符文能看到前一个在同一半周期提交的变更。
+        long firstGlyphEntity = nextEntityId;
         glyphs.runGlyphStage(phase);
+        checkProducedBaseOverlaps(firstGlyphEntity);
 
         // 11. 消费输出：把产品提交到库存。
         consumeOutputs();
@@ -1114,12 +1146,163 @@ public final class OrthogonalSimulator {
         return true;
     }
 
-    /**
-     * 变换提交前检查变换后的原子位置与机构基座。
-     *
-     * <p>棋盘本身是一格一个原子的稀疏映射，因此这里把“分子与分子重叠”落实为
-     * 变换结果中不能出现两个实体占据同一格；机构基座之间、基座与任一结果原子重叠同样停机。</p>
-     */
+    private void checkMotionSweeps(List<AtomChange> changes,
+                                   Map<Long, List<EntityIntent>> intentsByEntity, long firstNewEntity) {
+        if (!boardLimit.isBounded() && !moleculeCollisionEnabled && !baseCollisionEnabled) {
+            return;
+        }
+        Map<Long, MotionSweep.Collider> movingAtoms = new LinkedHashMap<>();
+        for (AtomChange change : changes) {
+            if (change.oldPosition().equals(change.newPosition())) {
+                continue;
+            }
+            MotionSweep.Path path = motionPath(change, intentsByEntity.get(change.entity()));
+            if (boardLimit.isBounded() && path.sweepsOutside(boardLimit)) {
+                haltWithWarning("entity #" + change.entity() + " would sweep outside " + boardLimit);
+            }
+            if (moleculeCollisionEnabled || baseCollisionEnabled) {
+                movingAtoms.put(change.entity(), new MotionSweep.Collider(path, MotionSweep.TRANSIENT_ATOM_RADIUS));
+            }
+        }
+
+        if (moleculeCollisionEnabled && !movingAtoms.isEmpty()) {
+            checkMoleculeSweeps(movingAtoms, firstNewEntity);
+        }
+
+        if (!baseCollisionEnabled) {
+            return;
+        }
+        List<MotionSweep.Collider> bases = new ArrayList<>(mechanismCount());
+        List<Integer> movingBases = new ArrayList<>();
+        for (int i = 0; i < mechanismCount(); i++) {
+            MotionSweep.Collider base = new MotionSweep.Collider(
+                    MotionSweep.Path.line(new GridPoint(x[i], y[i]), new GridPoint(nextX[i], nextY[i])),
+                    MotionSweep.BASE_RADIUS);
+            bases.add(base);
+            if (base.moves()) {
+                movingBases.add(i);
+            }
+        }
+        // (移动基座数 * 原子数)靠 collides 的包围盒早退收敛
+        for (int first : movingBases) {
+            MotionSweep.Collider base = bases.get(first);
+            for (int second = 0; second < bases.size(); second++) {
+                if (first != second && (!bases.get(second).moves() || first < second)
+                        && MotionSweep.collides(base, bases.get(second))) {
+                    haltWithWarning("base collision between mechanism[" + first
+                            + "] and mechanism[" + second + "]");
+                }
+            }
+            for (var atom : positionOfEntity.entrySet()) {
+                MotionSweep.Collider collider = movingAtoms.get(atom.getKey());
+                if (collider == null) {
+                    collider = stationaryAtom(atom.getValue(), atom.getKey() >= firstNewEntity);
+                }
+                checkBaseAtomSweep(first, base, atom.getKey(), collider);
+            }
+        }
+        if (!movingAtoms.isEmpty()) {
+            for (int index = 0; index < bases.size(); index++) {
+                MotionSweep.Collider base = bases.get(index);
+                if (!base.moves()) {
+                    for (var atom : movingAtoms.entrySet()) {
+                        checkBaseAtomSweep(index, base, atom.getKey(), atom.getValue());
+                    }
+                }
+            }
+        }
+    }
+
+    /** (运动组 * 静止原子)笛卡尔积 */
+    private void checkMoleculeSweeps(
+            Map<Long, MotionSweep.Collider> movingAtoms, long firstNewEntity) {
+        // 相同位移，或绕同一枢轴同向旋转，都会保持组内原子的距离。直接生成组间候选对。
+        Map<MotionKey, List<SweepAtom>> byMotion = new LinkedHashMap<>();
+        for (var moving : movingAtoms.entrySet()) {
+            var collider = moving.getValue();
+            byMotion.computeIfAbsent(MotionKey.of(collider.path()), ignored -> new ArrayList<>())
+                    .add(new SweepAtom(moving.getKey(), collider));
+        }
+        List<SweepAtom> stationary = new ArrayList<>();
+        for (var other : positionOfEntity.entrySet()) {
+            long entity = other.getKey();
+            if (!movingAtoms.containsKey(entity)) {
+                stationary.add(new SweepAtom(entity, stationaryAtom(other.getValue(), entity >= firstNewEntity)));
+            }
+        }
+        List<List<SweepAtom>> groups = new ArrayList<>(byMotion.values());
+        for (int i = 0; i < groups.size(); i++) {
+            List<SweepAtom> group = groups.get(i);
+            checkMoleculeSweepPairs(group, stationary);
+            for (int j = i + 1; j < groups.size(); j++) {
+                checkMoleculeSweepPairs(group, groups.get(j));
+            }
+        }
+    }
+
+    private void checkMoleculeSweepPairs(List<SweepAtom> first, List<SweepAtom> second) {
+        for (SweepAtom a : first) {
+            for (SweepAtom b : second) {
+                if (MotionSweep.collides(a.collider(), b.collider())) {
+                    haltWithWarning("molecule collision between entity #" + a.entity()
+                            + " and entity #" + b.entity());
+                }
+            }
+        }
+    }
+
+    private record SweepAtom(long entity, MotionSweep.Collider collider) {}
+
+    private record MotionKey(long dx, long dy, GridPoint pivot, int turn) {
+        static MotionKey of(MotionSweep.Path path) {
+            if (path.turn() != 0) {
+                return new MotionKey(0, 0, path.pivot(), path.turn());
+            }
+            // 平移终点已通过 Math.addExact 计算，差值等于原始位移。
+            return new MotionKey(path.end().x() - path.start().x(), path.end().y() - path.start().y(), null, 0);
+        }
+    }
+
+    private static MotionSweep.Collider stationaryAtom(GridPoint cell, boolean produced) {
+        return new MotionSweep.Collider(MotionSweep.Path.line(cell, cell),
+                produced ? MotionSweep.TRANSIENT_ATOM_RADIUS : MotionSweep.ATOM_RADIUS);
+    }
+
+    /** 运动提交之后生成的原子只在生成时参与，不回溯到尚未生成的运动时段。不受碰撞检查开关影响。 */
+    private void checkProducedBaseOverlaps(long firstNewEntity) {
+        if (firstNewEntity == nextEntityId) {
+            return;
+        }
+        for (int index = 0; index < mechanismCount(); index++) {
+            GridPoint cell = new GridPoint(x[index], y[index]);
+            long entity = entityAtPosition.getOrDefault(cell, 0L);
+            // 棋盘上的中心都是格点，半径和不足一格，因此只有同格才可能碰撞。
+            if (entity >= firstNewEntity) {
+                haltWithWarning("base collision between mechanism[" + index + "] and entity #" + entity);
+            }
+        }
+    }
+
+    private void checkBaseAtomSweep(
+            int index, MotionSweep.Collider base, long entity, MotionSweep.Collider atom) {
+        if (MotionSweep.collides(base, atom)) {
+            haltWithWarning("base collision between mechanism[" + index + "] and entity #" + entity);
+        }
+    }
+
+    private MotionSweep.Path motionPath(AtomChange change, List<EntityIntent> intents) {
+        for (EntityIntent intent : intents) {
+            if (intent.kind() == EntityIntent.Kind.MOVE) {
+                return MotionSweep.Path.line(change.oldPosition(), change.newPosition());
+            }
+            if (intent.kind() == EntityIntent.Kind.ROTATE) {
+                return MotionSweep.Path.arc(change.oldPosition(), change.newPosition(),
+                        intent.rotationCenter(), intent.quarterTurns() == 1 ? 1 : -1);
+            }
+        }
+        return MotionSweep.Path.line(change.oldPosition(), change.newPosition());
+    }
+
     private boolean checkRuntimeOverlaps(List<AtomChange> changes) {
         Map<Long, AtomChange> changesByEntity = new LinkedHashMap<>();
         for (AtomChange change : changes) {
@@ -1132,19 +1315,19 @@ public final class OrthogonalSimulator {
             GridPoint result = change == null ? entry.getValue() : change.newPosition();
             resultAt.put(result, entity);
         }
+        // 从后往前索引，保留原先先报告声明顺序靠前的冲突。
+        Map<GridPoint, Integer> baseAt = new HashMap<>();
+        Integer[] nextAtSameCell = new Integer[mechanismCount()];
+        for (int i = mechanismCount() - 1; i >= 0; i--) {
+            nextAtSameCell[i] = baseAt.put(new GridPoint(nextX[i], nextY[i]), i);
+        }
         for (int i = 0; i < mechanismCount(); i++) {
-            // checking mechanism overlap
-            for (int j = i + 1; j < mechanismCount(); j++) {
-                if (nextX[i] == nextX[j] && nextY[i] == nextY[j]) {
-                    haltForMechanismConflict(
-                            i,
-                            j,
-                            new GridPoint(nextX[i], nextY[i]));
-                    return false;
-                }
-            }
-            // checking mechanism-entity overlap
             GridPoint mechBase = new GridPoint(nextX[i], nextY[i]);
+            Integer other = nextAtSameCell[i];
+            if (other != null) {
+                haltForMechanismConflict(i, other, mechBase);
+                return false;
+            }
             long occupant = resultAt.getOrDefault(mechBase, 0L);
             if (occupant != 0) {
                 haltForMechanismEntityConflict(i, occupant, mechBase);
@@ -1199,7 +1382,7 @@ public final class OrthogonalSimulator {
                 continue;
             }
             for (AtomPlacement placement : input.atoms()) {
-                long entity = nextEntityId++;
+                long entity = getNextEntityId();
                 addEntityPositions(entity, placement.position(), placement.atom());
             }
         }

@@ -27,6 +27,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class OrthogonalSimulatorLifecycleTest {
 
@@ -605,6 +607,7 @@ class OrthogonalSimulatorLifecycleTest {
 
     @Test
     void atomsMovingOntoTheSameCellHaltInsteadOfOverwriting() {
+        // 即使关闭扫掠检测，两个原子的终点仍不能占用同一个格点。
         SimulationPlan plan = new SimulationPlan(
                 List.of(
                         mechanism(1, 1, Direction.NORTH, ".fg"),
@@ -619,6 +622,8 @@ class OrthogonalSimulatorLifecycleTest {
                 1);
 
         OrthogonalSimulator simulator = TestInventory.simulator(plan);
+        simulator.setMoleculeCollisionEnabled(false);
+        simulator.setBaseCollisionEnabled(false);
         simulator.run(3);
 
         assertTrue(simulator.isHalted());
@@ -627,6 +632,251 @@ class OrthogonalSimulatorLifecycleTest {
         assertEquals(2, simulator.boardSize());
         assertEquals(sampleAtom(), simulator.atomAt(new GridPoint(1, 0)));
         assertEquals(otherAtom(), simulator.atomAt(new GridPoint(3, 0)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,true,0", "true,false,0", "false,true,0", "false,false,0", "true,true,1"})
+    void atomSwapDependsOnlyOnMoleculeCollisionSwitch(boolean moleculeCollision, boolean baseCollision, int rowOffset) {
+        // 对向平移时，同一行的两个原子在途中相撞；错开一行时，间距大于半径和。
+        GridPoint left = new GridPoint(0, 0);
+        GridPoint right = new GridPoint(1, rowOffset);
+        SimulationPlan plan = new SimulationPlan(
+                List.of(mechanism(0, -1, Direction.SOUTH, "fg"),
+                        mechanism(1, rowOffset + 1, Direction.NORTH, "fg")),
+                List.of(track(0, -1, 1, -1), track(1, rowOffset + 1, 0, rowOffset + 1)),
+                List.of(InputSpec.single(1, left, sampleAtom()), InputSpec.single(1, right, otherAtom())),
+                List.of(), 1);
+        OrthogonalSimulator simulator = new OrthogonalSimulator(plan);
+        simulator.setMoleculeCollisionEnabled(moleculeCollision);
+        simulator.setBaseCollisionEnabled(baseCollision);
+        simulator.init();
+        simulator.step();
+        assertFalse(simulator.isHalted());
+        long leftEntity = simulator.entityAt(left);
+        long rightEntity = simulator.entityAt(right);
+        List<MechanismView> before = simulator.mechanisms();
+
+        simulator.step();
+
+        assertEquals(2, simulator.cycle());
+        assertEquals(2, simulator.boardSize());
+        assertEquals(List.of(leftEntity), simulator.heldEntities(0));
+        assertEquals(List.of(rightEntity), simulator.heldEntities(1));
+        if (moleculeCollision && rowOffset == 0) {
+            assertHaltWarning(simulator, "molecule collision");
+            assertEquals(before, simulator.mechanisms());
+            assertEquals(leftEntity, simulator.entityAt(left));
+            assertEquals(rightEntity, simulator.entityAt(right));
+        } else {
+            assertFalse(simulator.isHalted());
+            assertTrue(simulator.warnings().isEmpty());
+            assertEquals(leftEntity, simulator.entityAt(new GridPoint(1, 0)));
+            assertEquals(rightEntity, simulator.entityAt(new GridPoint(0, rowOffset)));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+    void rotatingAtomSweepsIntoStationaryAtom(boolean moleculeCollision, boolean baseCollision) {
+        // 圆弧经过 (0,2) 附近；障碍放在 (1,2)，以覆盖新的 0.375 + 0.1875 半径阈值。
+        GridPoint start = new GridPoint(2, 0);
+        GridPoint end = new GridPoint(0, 2);
+        GridPoint obstacle = new GridPoint(1, 2);
+        SimulationPlan plan = new SimulationPlan(
+                List.of(new StationarySpec(new GridPoint(0, 0), Direction.EAST, 2, InstructionTape.once("fd"))),
+                List.of(InputSpec.single(1, start, sampleAtom()), InputSpec.single(1, obstacle, otherAtom())),
+                List.of(), 1);
+        OrthogonalSimulator simulator = new OrthogonalSimulator(plan);
+        simulator.setMoleculeCollisionEnabled(moleculeCollision);
+        simulator.setBaseCollisionEnabled(baseCollision);
+        simulator.init();
+        simulator.step();
+        assertFalse(simulator.isHalted());
+        long entity = simulator.entityAt(start);
+        MechanismView before = simulator.mechanism(0);
+
+        simulator.step();
+
+        assertEquals(2, simulator.cycle());
+        assertEquals(otherAtom(), simulator.atomAt(obstacle));
+        assertEquals(List.of(entity), simulator.heldEntities(0));
+        if (moleculeCollision) {
+            assertHaltWarning(simulator, "molecule collision");
+            assertEquals(before, simulator.mechanism(0));
+            assertEquals(entity, simulator.entityAt(start));
+            assertNull(simulator.atomAt(end));
+        } else {
+            assertFalse(simulator.isHalted());
+            assertTrue(simulator.warnings().isEmpty());
+            assertEquals(Direction.SOUTH, simulator.mechanism(0).direction());
+            assertEquals(entity, simulator.entityAt(end));
+            assertNull(simulator.atomAt(start));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0", "1"})
+    void movingBaseClearsStationaryAtomWithSmallerRadius(long nextY) {
+        // 即使斜线与障碍的最小距离也有 √0.5，大于基座和普通原子的半径和 0.625。
+        GridPoint start = new GridPoint(0, 0);
+        GridPoint end = new GridPoint(1, nextY);
+        GridPoint obstacle = new GridPoint(0, 1);
+        SimulationPlan plan = new SimulationPlan(
+                List.of(mechanism(0, 0, Direction.NORTH, "g")), List.of(new TrackSpec(start, end)),
+                List.of(InputSpec.single(1, obstacle, sampleAtom())), List.of(), 1);
+        OrthogonalSimulator simulator = new OrthogonalSimulator(plan);
+        simulator.init();
+
+        simulator.step();
+
+        assertFalse(simulator.isHalted());
+        assertEquals(sampleAtom(), simulator.atomAt(obstacle));
+        assertEquals(end, simulator.mechanism(0).position());
+    }
+
+    @Test
+    void movingAtomSweepsIntoStationaryBase() {
+        // 原子绕原点转动，离静止基座 (2,2) 最近约 0.172 格，小于半径和 0.4375；终点不重叠。
+        GridPoint start = new GridPoint(3, 0);
+        GridPoint end = new GridPoint(0, 3);
+        SimulationPlan plan = new SimulationPlan(
+                List.of(new StationarySpec(new GridPoint(0, 0), Direction.EAST, 3, InstructionTape.once("fd")),
+                        mechanism(2, 2, Direction.WEST, "..")),
+                List.of(InputSpec.single(1, start, sampleAtom())), List.of(), 1);
+        OrthogonalSimulator simulator = new OrthogonalSimulator(plan);
+        simulator.setMoleculeCollisionEnabled(false);
+        simulator.init();
+        simulator.step();
+        assertFalse(simulator.isHalted());
+        List<MechanismView> before = simulator.mechanisms();
+        long entity = simulator.entityAt(start);
+
+        simulator.step();
+
+        assertHaltWarning(simulator, "base collision");
+        assertEquals(2, simulator.cycle());
+        assertEquals(before, simulator.mechanisms());
+        assertEquals(List.of(entity), simulator.heldEntities(0));
+        assertEquals(entity, simulator.entityAt(start));
+        assertNull(simulator.atomAt(end));
+    }
+
+    @Test
+    void baseAndAtomCannotShareADestinationWithSweptChecksDisabled() {
+        // 把原子送往静止基座所在的格；关闭扫掠检测也必须回滚终点重叠。
+        GridPoint start = new GridPoint(0, 0);
+        GridPoint occupied = new GridPoint(1, 1);
+        SimulationPlan plan = new SimulationPlan(
+                List.of(mechanism(0, -1, Direction.SOUTH, "fg"), mechanism(1, 1, Direction.WEST, "..")),
+                List.of(track(0, -1, 1, 0)), List.of(InputSpec.single(1, start, sampleAtom())), List.of(), 1);
+        OrthogonalSimulator simulator = new OrthogonalSimulator(plan);
+        simulator.setMoleculeCollisionEnabled(false);
+        simulator.setBaseCollisionEnabled(false);
+        simulator.init();
+        simulator.step();
+        assertFalse(simulator.isHalted());
+        List<MechanismView> before = simulator.mechanisms();
+
+        simulator.step();
+
+        assertEquals(2, simulator.cycle());
+        assertTrue(simulator.isHalted());
+        assertEquals(1, simulator.warnings().size());
+        assertEquals(before, simulator.mechanisms());
+        assertEquals(sampleAtom(), simulator.atomAt(start));
+        assertNull(simulator.atomAt(occupied));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"input,true", "immediate,true", "deferred,false"})
+    void producedAtomUsesSmallRadiusOnlyInItsBirthHalf(String source, boolean collision) {
+        // 扫掠最小间距 √13−√10 ≈ 0.443；刚落盘时半径和为 0.375，下一半周期为 0.5625。
+        GridPoint near = new GridPoint(3, 0);
+        GridPoint far = new GridPoint(3, -1);
+        GridPoint obstacle = new GridPoint(2, 3);
+        InputSpec moving = InputSpec.of(1,
+                new AtomPlacement(near, sampleAtom().withBond(Direction.NORTH, 2)),
+                new AtomPlacement(far, sampleAtom().withBond(Direction.SOUTH, 2)));
+        String type = "test.lifecycle:sweep-product-" + source;
+        try (var handle = GlyphRegistry.global().register(GlyphDefinition.single(type, context -> {
+            if (context.cycle() == 1 && !context.phase().isSecondHalf()) {
+                if (source.equals("deferred")) {
+                    context.board().queueSpawn(0, otherAtom());
+                } else {
+                    context.board().spawn(0, otherAtom());
+                }
+            }
+        }))) {
+            boolean fromInput = source.equals("input");
+            InputSpec obstacleInput = InputSpec.single(obstacle, otherAtom());
+            SimulationPlan plan = new SimulationPlan(List.of(new StationarySpec(
+                    new GridPoint(0, 0), Direction.EAST, 3, InstructionTape.once("fd"))),
+                    List.of(), fromInput ? List.of(moving, obstacleInput) : List.of(moving),
+                    List.of(), fromInput ? List.of() : List.of(new GlyphSpec(type, obstacle)), 1);
+            OrthogonalSimulator simulator = new OrthogonalSimulator(plan);
+            simulator.init();
+            simulator.step();
+            assertFalse(simulator.isHalted());
+            long entity = simulator.entityAt(far);
+            if (fromInput) {
+                // 第一个半周期才有料可产；第二个半周期已经按普通原子参与扫掠。
+                simulator.inventory().replenish(obstacleInput, 1);
+            }
+
+            simulator.step();
+
+            assertEquals(2, simulator.cycle());
+            if (collision) {
+                assertHaltWarning(simulator, "molecule collision");
+                assertEquals(entity, simulator.entityAt(far));
+                assertNull(simulator.atomAt(obstacle));
+                if (fromInput) {
+                    assertEquals(1, simulator.inventory().rawCount(obstacleInput));
+                }
+            } else {
+                assertFalse(simulator.isHalted());
+                assertEquals(otherAtom(), simulator.atomAt(obstacle));
+                assertEquals(entity, simulator.entityAt(new GridPoint(1, 3)));
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void movingBaseAndMovingAtomCrossAtTheSameTime(boolean baseCollision) {
+        // 两条对角线同步交叉；分子开关关闭时，仍由基座开关决定是否回滚。
+        GridPoint start = new GridPoint(0, 0);
+        GridPoint end = new GridPoint(1, 1);
+        SimulationPlan plan = new SimulationPlan(List.of(
+                new StationarySpec(new GridPoint(0, -2), Direction.SOUTH, 2, InstructionTape.once("fg")),
+                mechanism(0, 1, Direction.SOUTH, ".g")),
+                List.of(track(0, -2, 1, -1), track(0, 1, 1, 0)),
+                List.of(InputSpec.single(1, start, sampleAtom())), List.of(), 1);
+        OrthogonalSimulator simulator = new OrthogonalSimulator(plan);
+        simulator.setMoleculeCollisionEnabled(false);
+        simulator.setBaseCollisionEnabled(baseCollision);
+        simulator.init();
+        simulator.step();
+        long entity = simulator.entityAt(start);
+        var before = simulator.mechanisms();
+
+        simulator.step();
+
+        assertEquals(2, simulator.cycle());
+        if (baseCollision) {
+            assertHaltWarning(simulator, "base collision");
+            assertEquals(before, simulator.mechanisms());
+            assertEquals(entity, simulator.entityAt(start));
+        } else {
+            assertFalse(simulator.isHalted());
+            assertEquals(entity, simulator.entityAt(end));
+        }
+    }
+
+    private static void assertHaltWarning(OrthogonalSimulator simulator, String warning) {
+        assertTrue(simulator.isHalted());
+        assertEquals(1, simulator.warnings().size());
+        assertTrue(simulator.warnings().get(0).contains(warning), simulator.warnings()::toString);
     }
 
     @Test
@@ -781,6 +1031,58 @@ class OrthogonalSimulatorLifecycleTest {
         assertNull(simulator.atomAt(new GridPoint(0, 5)));
         assertEquals(held, simulator.heldEntities(0));
     }
+
+    @ParameterizedTest
+    @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+    void rotatingMoleculeCannotSweepOutsideEvenWhenAllEndpointsFit(
+            boolean moleculeCollision, boolean baseCollision) {
+        // 末端原子从 (2,1) 转到 (2,5)，经过圆弧最右侧时 x 达到 √8；只有三列棋盘会越界。
+        GridPoint held = new GridPoint(1, 3);
+        GridPoint far = new GridPoint(2, 1);
+        GridPoint farDestination = new GridPoint(2, 5);
+        InputSpec input = InputSpec.of(1,
+                new AtomPlacement(held, sampleAtom().withBond(Direction.EAST, 2)),
+                AtomPlacement.of(2, 3, sampleAtom().withBond(Direction.WEST, 2).withBond(Direction.NORTH, 2)),
+                AtomPlacement.of(2, 2, sampleAtom().withBond(Direction.SOUTH, 2).withBond(Direction.NORTH, 2)),
+                new AtomPlacement(far, otherAtom().withBond(Direction.SOUTH, 2)));
+        SimulationPlan plan = new SimulationPlan(
+                List.of(mechanism(0, 3, Direction.EAST, "fd")), List.of(input), List.of(), 1);
+        OrthogonalSimulator narrow = new OrthogonalSimulator(plan, 3, 6);
+        OrthogonalSimulator wide = new OrthogonalSimulator(plan, 4, 6);
+        for (OrthogonalSimulator simulator : List.of(narrow, wide)) {
+            simulator.setMoleculeCollisionEnabled(moleculeCollision);
+            simulator.setBaseCollisionEnabled(baseCollision);
+            simulator.init();
+            simulator.step();
+            assertFalse(simulator.isHalted());
+        }
+        long farEntity = narrow.entityAt(far);
+        List<Long> heldBefore = narrow.heldEntities(0);
+        MechanismView before = narrow.mechanism(0);
+        var moleculeBefore = narrow.moleculeAt(held);
+
+        narrow.step();
+        wide.step();
+
+        assertHaltWarning(narrow, "would sweep outside");
+        assertEquals(2, narrow.cycle());
+        assertEquals(before, narrow.mechanism(0));
+        assertEquals(moleculeBefore, narrow.moleculeAt(held));
+        assertEquals(4, heldBefore.size());
+        assertEquals(heldBefore, narrow.heldEntities(0));
+        assertEquals(1, narrow.grabsAt(held));
+        assertEquals(farEntity, narrow.entityAt(far));
+        assertNull(narrow.atomAt(farDestination));
+
+        assertFalse(wide.isHalted());
+        assertTrue(wide.warnings().isEmpty());
+        assertEquals(2, wide.cycle());
+        assertEquals(Direction.SOUTH, wide.mechanism(0).direction());
+        assertEquals(4, wide.boardSize());
+        assertEquals(otherAtom().withBond(Direction.WEST, 2), wide.atomAt(farDestination));
+        assertTrue(wide.atomPositions().stream().allMatch(narrow.boardLimit()::contains));
+    }
+
     private static SimulationPlan shuttlePlan(long target, List<GlyphSpec> glyphs) {
         return new SimulationPlan(List.of(mechanism(0, 1, Direction.NORTH, ".fgrt")),
                 List.of(track(0, 1, 1, 1)),
