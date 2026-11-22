@@ -43,7 +43,8 @@ import java.util.stream.Collectors;
  * 状态（含符文实例状态、延迟产物队列与库存余量）、把模拟器标记为 {@code halted}，并把同一个
  * 异常对象原样抛给调用方。</p>
  *
- * <p>分子和机构基座的连续碰撞检查默认开启，可分别关闭；普通原子、机械臂基座和半周期新原子的碰撞半径分别为
+ * <p>连续扫掠碰撞检查（分子-分子、基座-基座、分子-基座）默认开启，只能在构造实例时关闭；
+ * 普通原子、机械臂基座和半周期新原子的碰撞半径分别为
  * 0.375、0.25 和 0.1875 格；有界棋盘始终检查分子扫掠范围。
  * 一旦停机，后续 {@link #step()} 和
  * {@link #run(long)} 不再推进任何状态，{@link #reset()} 才能恢复运行。</p>
@@ -61,8 +62,8 @@ public final class OrthogonalSimulator {
     /** 棋盘坐标范围：无限或原点在西北角的有界棋盘。 */
     private final BoardLimit boardLimit;
     private final String layoutViolation;
-    private boolean moleculeCollisionEnabled = true;
-    private boolean baseCollisionEnabled = true;
+    /** 是否检查碰撞 */
+    private final boolean sweepCollisionEnabled;
     /** 机械臂的坐标 x */
     private final long[] x;
     /** 机械臂的坐标 y */
@@ -117,42 +118,94 @@ public final class OrthogonalSimulator {
 
     private long cycle;
 
-    /** 用计划声明的初始原料配额建立一份新库存；棋盘无限。 */
+    /** 用计划声明的初始原料配额建立一份新库存；棋盘无限，扫掠碰撞检查开启。 */
     public OrthogonalSimulator(SimulationPlan plan) {
-        this(plan, new Inventory());
+        this(plan, true);
+    }
+
+    /**
+     * 用计划声明的初始原料配额建立一份新库存；棋盘无限。
+     *
+     * @param sweepCollisionEnabled 是否检查连续扫掠碰撞；实例创建后不可更改
+     */
+    public OrthogonalSimulator(SimulationPlan plan, boolean sweepCollisionEnabled) {
+        this(plan, new Inventory(), sweepCollisionEnabled);
     }
 
     /**
      * 用计划声明的初始原料配额建立一份新库存，并限定棋盘为宽 {@code width}、高
-     * {@code height} 的有界棋盘，原点在西北角。
+     * {@code height} 的有界棋盘，原点在西北角；扫掠碰撞检查开启。
      *
      * @throws IllegalArgumentException 宽或高不为正
      */
     public OrthogonalSimulator(SimulationPlan plan, long width, long height) {
-        this(plan, new Inventory(), BoardLimit.of(width, height));
+        this(plan, width, height, true);
     }
 
     /**
-     * 用调用方提供的库存运行计划；棋盘无限。
+     * 同 {@link #OrthogonalSimulator(SimulationPlan, long, long)}，但由构造参数决定是否检查
+     * 连续扫掠碰撞。
+     *
+     * @throws IllegalArgumentException 宽或高不为正
+     */
+    public OrthogonalSimulator(SimulationPlan plan, long width, long height,
+                               boolean sweepCollisionEnabled) {
+        this(plan, new Inventory(), BoardLimit.of(width, height), sweepCollisionEnabled);
+    }
+
+    /**
+     * 用调用方提供的库存运行计划；棋盘无限，扫掠碰撞检查开启。
      *
      * <p>构造时把计划里各 {@link InputSpec#stock()} 声明的初始原料配额注入库存（在已有余量
      * 上原子累加）。运行期请通过 {@link #inventory()} 维护原料与产品；模拟器重置不会清空
      * 或恢复库存。</p>
      */
     public OrthogonalSimulator(SimulationPlan plan, Inventory inventory) {
-        this(plan, inventory, BoardLimit.unbounded());
+        this(plan, inventory, true);
     }
 
     /**
-     * 用调用方提供的库存运行计划，并限定棋盘为宽 {@code width}、高 {@code height} 的有界棋盘。
+     * 同 {@link #OrthogonalSimulator(SimulationPlan, Inventory)}，但由构造参数决定是否检查
+     * 连续扫掠碰撞。
+     */
+    public OrthogonalSimulator(SimulationPlan plan, Inventory inventory,
+                               boolean sweepCollisionEnabled) {
+        this(plan, inventory, BoardLimit.unbounded(), sweepCollisionEnabled);
+    }
+
+    /**
+     * 用调用方提供的库存运行计划，并限定棋盘为宽 {@code width}、高 {@code height} 的有界棋盘；
+     * 扫掠碰撞检查开启。
      *
      * <p>库存配额注入与无限棋盘一致。坐标约束见
-     * {@link #OrthogonalSimulator(SimulationPlan, Inventory, BoardLimit)}。</p>
+     * {@link #OrthogonalSimulator(SimulationPlan, Inventory, BoardLimit, boolean)}。</p>
      *
      * @throws IllegalArgumentException 宽或高不为正
      */
     public OrthogonalSimulator(SimulationPlan plan, Inventory inventory, long width, long height) {
-        this(plan, inventory, BoardLimit.of(width, height));
+        this(plan, inventory, width, height, true);
+    }
+
+    /**
+     * 同 {@link #OrthogonalSimulator(SimulationPlan, Inventory, long, long)}，但由构造参数决定
+     * 是否检查连续扫掠碰撞。
+     *
+     * @throws IllegalArgumentException 宽或高不为正
+     */
+    public OrthogonalSimulator(SimulationPlan plan, Inventory inventory, long width, long height,
+                               boolean sweepCollisionEnabled) {
+        this(plan, inventory, BoardLimit.of(width, height), sweepCollisionEnabled);
+    }
+
+    /**
+     * 用调用方提供的库存与棋盘范围运行计划；扫掠碰撞检查开启。
+     *
+     * <p>有界棋盘锁定原点 {@code (0,0)} 为西北角、只向正 x 与正 y 展开：机械臂的每个启用抓握点
+     * 与棋盘上每个原子的格点都必须落在 {@code [0,width) × [0,height)} 内，越界即按确定性停机
+     * 规则记录警告并停止推进。无界棋盘（{@link BoardLimit#unbounded()}）不做任何坐标限制。</p>
+     */
+    public OrthogonalSimulator(SimulationPlan plan, Inventory inventory, BoardLimit limit) {
+        this(plan, inventory, limit, true);
     }
 
     /**
@@ -161,8 +214,13 @@ public final class OrthogonalSimulator {
      * <p>有界棋盘锁定原点 {@code (0,0)} 为西北角、只向正 x 与正 y 展开：机械臂的每个启用抓握点
      * 与棋盘上每个原子的格点都必须落在 {@code [0,width) × [0,height)} 内，越界即按确定性停机
      * 规则记录警告并停止推进。无界棋盘（{@link BoardLimit#unbounded()}）不做任何坐标限制。</p>
+     *
+     * @param sweepCollisionEnabled 是否检查分子-分子、基座-基座与分子-基座的连续扫掠碰撞；
+     *         关闭后终点同格冲突、静态布局校验与有界棋盘的扫掠越界检查仍然生效
      */
-    public OrthogonalSimulator(SimulationPlan plan, Inventory inventory, BoardLimit limit) {
+    public OrthogonalSimulator(SimulationPlan plan, Inventory inventory, BoardLimit limit,
+                               boolean sweepCollisionEnabled) {
+        this.sweepCollisionEnabled = sweepCollisionEnabled;
         this.plan = Objects.requireNonNull(plan, "plan");
         this.inventory = Objects.requireNonNull(inventory, "inventory");
         this.boardLimit = Objects.requireNonNull(limit, "limit");
@@ -239,24 +297,13 @@ public final class OrthogonalSimulator {
         return boardLimit;
     }
 
-    /** 是否检查原子之间的扫掠碰撞；默认开启。 */
-    public boolean isMoleculeCollisionEnabled() {
-        return moleculeCollisionEnabled;
-    }
-
-    /** 设置后续周期是否检查原子之间的扫掠碰撞；不影响终点占位或越界检查。 */
-    public void setMoleculeCollisionEnabled(boolean enabled) {
-        moleculeCollisionEnabled = enabled;
-    }
-
-    /** 是否检查基座之间及基座与原子之间的扫掠碰撞；默认开启。 */
-    public boolean isBaseCollisionEnabled() {
-        return baseCollisionEnabled;
-    }
-
-    /** 设置后续周期是否检查涉及基座的扫掠碰撞；不影响终点占位或越界检查。 */
-    public void setBaseCollisionEnabled(boolean enabled) {
-        baseCollisionEnabled = enabled;
+    /**
+     * 是否检查连续（扫掠）碰撞：分子-分子、基座-基座、分子-基座；默认开启。
+     *
+     * <p>该配置只能在构造实例时设定，{@link #reset()} 不会改变它。</p>
+     */
+    public boolean isSweepCollisionEnabled() {
+        return sweepCollisionEnabled;
     }
 
     /**
@@ -1148,7 +1195,7 @@ public final class OrthogonalSimulator {
 
     private void checkMotionSweeps(List<AtomChange> changes,
                                    Map<Long, List<EntityIntent>> intentsByEntity, long firstNewEntity) {
-        if (!boardLimit.isBounded() && !moleculeCollisionEnabled && !baseCollisionEnabled) {
+        if (!boardLimit.isBounded() && !sweepCollisionEnabled) {
             return;
         }
         Map<Long, MotionSweep.Collider> movingAtoms = new LinkedHashMap<>();
@@ -1160,17 +1207,17 @@ public final class OrthogonalSimulator {
             if (boardLimit.isBounded() && path.sweepsOutside(boardLimit)) {
                 haltWithWarning("entity #" + change.entity() + " would sweep outside " + boardLimit);
             }
-            if (moleculeCollisionEnabled || baseCollisionEnabled) {
+            if (sweepCollisionEnabled) {
                 movingAtoms.put(change.entity(), new MotionSweep.Collider(path, MotionSweep.TRANSIENT_ATOM_RADIUS));
             }
         }
 
-        if (moleculeCollisionEnabled && !movingAtoms.isEmpty()) {
-            checkMoleculeSweeps(movingAtoms, firstNewEntity);
+        if (!sweepCollisionEnabled) {
+            return;
         }
 
-        if (!baseCollisionEnabled) {
-            return;
+        if (!movingAtoms.isEmpty()) {
+            checkMoleculeSweeps(movingAtoms, firstNewEntity);
         }
         List<MotionSweep.Collider> bases = new ArrayList<>(mechanismCount());
         List<Integer> movingBases = new ArrayList<>();

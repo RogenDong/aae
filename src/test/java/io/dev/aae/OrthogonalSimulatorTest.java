@@ -88,14 +88,12 @@ class OrthogonalSimulatorTest {
     @ParameterizedTest
     @CsvSource({"2,t", "1,."})
     void overlappingMechanismDestinationsHaltAndRollBack(long rightX, String rightProgram) {
-        // 即使关闭两种扫掠检测，基座也不能同时到达同一格，或到达另一个静止基座所在的格。
+        // 即使关闭统一的扫掠碰撞检查，基座也不能同时到达同一格，或到达另一个静止基座所在的格。
         TrackSpec track = TrackBuilder.start(0, 0).east().east().noLoop();
         OrthogonalSimulator simulator = simulator(
-                List.of(track),
+                List.of(track), false,
                 mechanism(0, 0, Direction.NORTH, "g"),
                 mechanism(rightX, 0, Direction.SOUTH, rightProgram));
-        simulator.setMoleculeCollisionEnabled(false);
-        simulator.setBaseCollisionEnabled(false);
 
         simulator.step();
 
@@ -110,23 +108,21 @@ class OrthogonalSimulatorTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"true,true", "true,false", "false,true", "false,false"})
-    void mechanismSwapDependsOnlyOnBaseCollisionSwitch(boolean moleculeCollision, boolean baseCollision) {
-        // 对向基座换位时终点不重叠，只有途中相撞，因此只受基座扫掠开关控制。
+    @CsvSource({"true", "false"})
+    void mechanismSwapDependsOnCollisionSwitch(boolean sweepCollision) {
+        // 对向基座换位时终点不重叠，只有途中相撞，因此只受统一的扫掠碰撞开关控制。
         TrackSpec track = TrackBuilder.start(0, 0).east().noLoop();
         OrthogonalSimulator simulator = simulator(
-                List.of(track),
+                List.of(track), sweepCollision,
                 mechanism(0, 0, Direction.NORTH, "g"),
                 mechanism(1, 0, Direction.NORTH, "t"));
-        simulator.setMoleculeCollisionEnabled(moleculeCollision);
-        simulator.setBaseCollisionEnabled(baseCollision);
         List<MechanismView> before = simulator.mechanisms();
 
         simulator.step();
 
         assertEquals(1, simulator.cycle());
-        assertEquals(baseCollision, simulator.isHalted());
-        if (baseCollision) {
+        assertEquals(sweepCollision, simulator.isHalted());
+        if (sweepCollision) {
             assertEquals(1, simulator.warnings().size());
             assertTrue(simulator.warnings().get(0).contains("base collision"));
             assertEquals(before, simulator.mechanisms());
@@ -138,22 +134,15 @@ class OrthogonalSimulatorTest {
     }
 
     @Test
-    void collisionSwitchesDefaultToEnabledAndResetPreservesTheirSettings() {
-        // 分别关闭其中一个开关再重置，确认配置互不影响且不会被恢复成默认值。
-        OrthogonalSimulator simulator = simulator();
-        assertTrue(simulator.isMoleculeCollisionEnabled());
-        assertTrue(simulator.isBaseCollisionEnabled());
+    void collisionSwitchDefaultsToEnabledAndIsFixedAtConstruction() {
+        // 开关只能在构造时设定：默认开启，显式关闭后 reset() 也不会恢复成默认值。
+        OrthogonalSimulator enabled = simulator();
+        assertTrue(enabled.isSweepCollisionEnabled());
 
-        simulator.setMoleculeCollisionEnabled(false);
-        simulator.reset();
-        assertFalse(simulator.isMoleculeCollisionEnabled());
-        assertTrue(simulator.isBaseCollisionEnabled());
-
-        simulator.setMoleculeCollisionEnabled(true);
-        simulator.setBaseCollisionEnabled(false);
-        simulator.reset();
-        assertTrue(simulator.isMoleculeCollisionEnabled());
-        assertFalse(simulator.isBaseCollisionEnabled());
+        OrthogonalSimulator disabled = new OrthogonalSimulator(SimulationPlan.of(), false);
+        assertFalse(disabled.isSweepCollisionEnabled());
+        disabled.reset();
+        assertFalse(disabled.isSweepCollisionEnabled());
     }
 
     @Test
@@ -439,10 +428,10 @@ class OrthogonalSimulatorTest {
 
     @ParameterizedTest
     @CsvSource({"true", "false"})
-    void baseCollisionAllowsRelayAndRejectsCrossingOrSwap(boolean baseCollision) {
+    void baseCollisionAllowsRelayAndRejectsCrossingOrSwap(boolean sweepCollision) {
         // 验证基座–基座采用“仅禁止互换端点或线段相交”规则：
         // 1) 45° 锐角接力与同向直线接力不判撞（含超大坐标精确计算）；
-        // 2) 对角线交叉在开启基座碰撞开关时触发 base collision 并回滚，关闭后可交叉通过。
+        // 2) 对角线交叉在开启扫掠碰撞时触发 base collision 并回滚，关闭后可交叉通过。
         long far = 9_007_199_254_740_992L;
         assertFalse(MotionSweep.basesCollide(
                 MotionSweep.Path.line(new GridPoint(far + 5, 1), new GridPoint(far + 6, 1)),
@@ -461,17 +450,16 @@ class OrthogonalSimulatorTest {
                 List.of(
                         TrackBuilder.start(0, 0).eastSouth().noLoop(),
                         TrackBuilder.start(1, 0).westSouth().noLoop()),
+                sweepCollision,
                 mechanism(0, 0, Direction.NORTH, "g"),
                 mechanism(1, 0, Direction.NORTH, "g"));
-        simulator.setMoleculeCollisionEnabled(false);
-        simulator.setBaseCollisionEnabled(baseCollision);
         List<MechanismView> before = simulator.mechanisms();
 
         simulator.step();
 
         assertEquals(1, simulator.cycle());
-        assertEquals(baseCollision, simulator.isHalted());
-        if (baseCollision) {
+        assertEquals(sweepCollision, simulator.isHalted());
+        if (sweepCollision) {
             assertEquals(1, simulator.warnings().size());
             assertTrue(simulator.warnings().get(0).contains("base collision"));
             assertEquals(before, simulator.mechanisms());
@@ -489,6 +477,11 @@ class OrthogonalSimulatorTest {
     private static OrthogonalSimulator simulator(
             List<TrackSpec> tracks, MechanismSpec... mechanisms) {
         return new OrthogonalSimulator(SimulationPlan.withTracks(tracks, mechanisms));
+    }
+
+    private static OrthogonalSimulator simulator(
+            List<TrackSpec> tracks, boolean sweepCollision, MechanismSpec... mechanisms) {
+        return new OrthogonalSimulator(SimulationPlan.withTracks(tracks, mechanisms), sweepCollision);
     }
 
     private static MechanismSpec mechanism(

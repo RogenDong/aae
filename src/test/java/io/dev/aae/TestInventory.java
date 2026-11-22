@@ -24,8 +24,13 @@ final class TestInventory {
         return inventory;
     }
 
-    /** 用预置充足原料的库存运行计划。 */
+    /** 用预置充足原料的库存运行计划；扫掠碰撞检查开启。 */
     static OrthogonalSimulator simulator(SimulationPlan plan) {
-        return new OrthogonalSimulator(plan, ample(plan));
+        return simulator(plan, true);
+    }
+
+    /** 用预置充足原料的库存运行计划，并由构造参数决定是否检查连续扫掠碰撞。 */
+    static OrthogonalSimulator simulator(SimulationPlan plan, boolean sweepCollisionEnabled) {
+        return new OrthogonalSimulator(plan, ample(plan), sweepCollisionEnabled);
     }
 }
