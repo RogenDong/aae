@@ -1188,7 +1188,7 @@ public final class OrthogonalSimulator {
             MotionSweep.Collider base = bases.get(first);
             for (int second = 0; second < bases.size(); second++) {
                 if (first != second && (!bases.get(second).moves() || first < second)
-                        && MotionSweep.collides(base, bases.get(second))) {
+                        && MotionSweep.basesCollide(base.path(), bases.get(second).path())) {
                     haltWithWarning("base collision between mechanism[" + first
                             + "] and mechanism[" + second + "]");
                 }

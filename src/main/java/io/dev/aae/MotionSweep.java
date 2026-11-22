@@ -55,6 +55,53 @@ final class MotionSweep {
         return square(dx).add(square(dy)).compareTo(square(room)) > 0;
     }
 
+    /** 基座–基座仅禁止互换端点或线段相交（不含单端首尾相接的顺轨接力）。 */
+    static boolean basesCollide(Path a, Path b) {
+        if (a.start.equals(b.start) || a.end.equals(b.end)) {
+            return true;
+        }
+        if (a.start.equals(b.end) && a.end.equals(b.start)) {
+            return true;
+        }
+        if (!a.moves() && !b.moves()) {
+            return false;
+        }
+        if (!a.moves()) {
+            return strictlyOnSegment(a.start, b.start, b.end);
+        }
+        if (!b.moves()) {
+            return strictlyOnSegment(b.start, a.start, a.end);
+        }
+        ExactVec ab = ExactVec.between(a.end, a.start);
+        ExactVec cd = ExactVec.between(b.end, b.start);
+        int s1 = ab.cross(ExactVec.between(b.start, a.start)).signum();
+        int s2 = ab.cross(ExactVec.between(b.end, a.start)).signum();
+        if (s1 == 0 && s2 == 0) {
+            BigInteger len2 = ab.dot(ab);
+            BigInteger p0 = ab.dot(ExactVec.between(b.start, a.start));
+            BigInteger p1 = ab.dot(ExactVec.between(b.end, a.start));
+            return len2.min(p0.max(p1)).compareTo(BigInteger.ZERO.max(p0.min(p1))) > 0;
+        }
+        int s3 = cd.cross(ExactVec.between(a.start, b.start)).signum();
+        int s4 = cd.cross(ExactVec.between(a.end, b.start)).signum();
+        if (s1 * s2 < 0 && s3 * s4 < 0) {
+            return true;
+        }
+        return (s1 == 0 && strictlyBetweenCollinear(b.start, a.start, a.end))
+                || (s2 == 0 && strictlyBetweenCollinear(b.end, a.start, a.end))
+                || (s3 == 0 && strictlyBetweenCollinear(a.start, b.start, b.end))
+                || (s4 == 0 && strictlyBetweenCollinear(a.end, b.start, b.end));
+    }
+
+    private static boolean strictlyOnSegment(GridPoint p, GridPoint u, GridPoint v) {
+        return ExactVec.between(p, u).cross(ExactVec.between(v, u)).signum() == 0
+                && strictlyBetweenCollinear(p, u, v);
+    }
+
+    private static boolean strictlyBetweenCollinear(GridPoint p, GridPoint u, GridPoint v) {
+        return ExactVec.between(p, u).dot(ExactVec.between(p, v)).signum() < 0;
+    }
+
     static boolean collides(Collider first, Collider second) {
         Path a = first.path;
         Path b = second.path;

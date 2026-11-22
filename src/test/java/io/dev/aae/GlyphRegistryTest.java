@@ -536,11 +536,13 @@ class GlyphRegistryTest {
         for (String typeId : GlyphRegistry.global().typeIds()) {
             assertNotNull(GlyphRegistry.global().definition(typeId), typeId);
         }
-        // 内建类型在计划里同样可以解析。
-        SimulationPlan plan = glyphPlan(List.of(OMGlyphs.calcificationSpec(0, 0)));
-        assertEquals(OMGlyphs.CALCIFICATION_ID,
-                plan.glyphDefinition(OMGlyphs.CALCIFICATION_ID).typeId());
-        assertTrue(plan.hasGlyphs());
+        // 内建类型在计划里同样可以解析；使用 try-with-resources 避免向全局注册表泄漏句柄。
+        try (var handle = GlyphRegistry.global().register(OMGlyphs.CALCIFICATION)) {
+            SimulationPlan plan = glyphPlan(List.of(OMGlyphs.calcificationSpec(0, 0)));
+            assertEquals(OMGlyphs.CALCIFICATION_ID,
+                    plan.glyphDefinition(OMGlyphs.CALCIFICATION_ID).typeId());
+            assertTrue(plan.hasGlyphs());
+        }
     }
 
     // ---------- 辅助 ----------

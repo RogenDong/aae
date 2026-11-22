@@ -30,11 +30,8 @@ public final class GuiDemoMain {
     private static final long INPUT_STOCK = 64;
 
     public static SimulationPlan createSamplePlan() {
-        var input1 = InputSpec.of(INPUT_STOCK,
-                AtomPlacement.of(-3, 1, Atom.of(7).withBond(Direction.NORTH, OMBonds.NORMAL.code)),
-                AtomPlacement.of(-3, 0, OMAtom.earth().withBond(Direction.SOUTH, OMBonds.NORMAL.code)));
-        var input2 = InputSpec.single(INPUT_STOCK, point(0, 1), OMAtom.water());
-        var input3 = InputSpec.single(INPUT_STOCK, point(3, 0), OMAtom.water());
+        var input1 = InputSpec.single(INPUT_STOCK, point(-1, 0), OMAtom.water());
+        var input2 = InputSpec.single(INPUT_STOCK, point(3, 0), OMAtom.water());
 
         // 提交位置
         var output = OutputSpec.of(
@@ -50,26 +47,17 @@ public final class GuiDemoMain {
 
         return new SimulationPlan(
                 List.of(// 机械臂
-                        new StationarySpec(point(-1, 0), Direction.WEST, "feqqer", 2),
-                        new StationarySpec(point(0, 0), Direction.EAST, "rdfa"),
-                        new StationarySpec(point(1, 1), Direction.WEST, "fdra"),
+                        new StationarySpec(point(0, -1), Direction.EAST, 0x10, "rdfardfardfa"),
+                        new StationarySpec(point(0, 1), Direction.WEST, 0x10, "fdrafdrafdra"),
                         new StationarySpec(point(5, 0), Direction.WEST, "fgggrgfgggrg", 2),
                         new StationarySpec(point(6, 1), Direction.WEST, "rgfgggrgfggg", 2),
-                        new StationarySpec(point(4, 0), Direction.WEST, "ggrgfgggrgfg", 2),
-                        // 固定多臂共享抓放与基座旋转，两个抓点分别送往下方输出。
-                        new StationarySpec(point(-3, 2), Direction.EAST, 0x11, "fdra"),
+                        new StationarySpec(point(4, 0), Direction.WEST, "ggrgfgggrgfg", 2)
                         // 独立单臂活塞只在左侧伸缩，与多臂及原有机构的运动范围分离。
-                        new PistonSpec(point(-6, 2), Direction.EAST, "fwrs")
+                        // new PistonSpec(point(-6, 2), Direction.EAST, "fwrs")
                 ),
                 List.of(track),
-                List.of(input1, input2, input3,
-                        InputSpec.single(INPUT_STOCK, point(-2, 2), OMAtom.water()),
-                        InputSpec.single(INPUT_STOCK, point(-2, 3), OMAtom.earth()),
-                        InputSpec.single(INPUT_STOCK, point(-5, 2), OMAtom.water())),
-                List.of(output,
-                        OutputSpec.of(AtomPlacement.of(-3, 3, OMAtom.water())),
-                        OutputSpec.of(AtomPlacement.of(-4, 3, OMAtom.earth())),
-                        OutputSpec.of(AtomPlacement.of(-4, 2, OMAtom.water()))),
+                List.of(input1, input2),
+                List.of(output),
                 List.of(calcification, bonder),
                 5);
     }

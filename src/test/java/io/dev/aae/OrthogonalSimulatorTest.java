@@ -1,7 +1,10 @@
 package io.dev.aae;
 
+import io.dev.aae.glyph.GlyphRegistry;
+import io.dev.aae.glyph.GlyphSpec;
 import io.dev.aae.mech.*;
 
+import io.dev.aae.om.OMGlyphs;
 import io.dev.aae.track.TrackBuilder;
 import io.dev.aae.track.TrackSpec;
 
@@ -431,6 +434,51 @@ class OrthogonalSimulatorTest {
         assertEquals(atomCount, simulator.boardSize());
         for (int i = 0; i < atomCount; i++) {
             assertEquals(atoms.get(i).atom(), simulator.atomAt(new GridPoint(1, i)));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void baseCollisionAllowsRelayAndRejectsCrossingOrSwap(boolean baseCollision) {
+        // 验证基座–基座采用“仅禁止互换端点或线段相交”规则：
+        // 1) 45° 锐角接力与同向直线接力不判撞（含超大坐标精确计算）；
+        // 2) 对角线交叉在开启基座碰撞开关时触发 base collision 并回滚，关闭后可交叉通过。
+        long far = 9_007_199_254_740_992L;
+        assertFalse(MotionSweep.basesCollide(
+                MotionSweep.Path.line(new GridPoint(far + 5, 1), new GridPoint(far + 6, 1)),
+                MotionSweep.Path.line(new GridPoint(far + 6, 1), new GridPoint(far + 5, 0))));
+        assertFalse(MotionSweep.basesCollide(
+                MotionSweep.Path.line(new GridPoint(far, 0), new GridPoint(far + 1, 0)),
+                MotionSweep.Path.line(new GridPoint(far + 1, 0), new GridPoint(far + 2, 0))));
+        assertTrue(MotionSweep.basesCollide(
+                MotionSweep.Path.line(new GridPoint(far, 0), new GridPoint(far + 1, 0)),
+                MotionSweep.Path.line(new GridPoint(far + 1, 0), new GridPoint(far, 0))));
+        assertTrue(MotionSweep.basesCollide(
+                MotionSweep.Path.line(new GridPoint(far, 0), new GridPoint(far + 1, 1)),
+                MotionSweep.Path.line(new GridPoint(far + 1, 0), new GridPoint(far, 1))));
+
+        OrthogonalSimulator simulator = simulator(
+                List.of(
+                        TrackBuilder.start(0, 0).eastSouth().noLoop(),
+                        TrackBuilder.start(1, 0).westSouth().noLoop()),
+                mechanism(0, 0, Direction.NORTH, "g"),
+                mechanism(1, 0, Direction.NORTH, "g"));
+        simulator.setMoleculeCollisionEnabled(false);
+        simulator.setBaseCollisionEnabled(baseCollision);
+        List<MechanismView> before = simulator.mechanisms();
+
+        simulator.step();
+
+        assertEquals(1, simulator.cycle());
+        assertEquals(baseCollision, simulator.isHalted());
+        if (baseCollision) {
+            assertEquals(1, simulator.warnings().size());
+            assertTrue(simulator.warnings().get(0).contains("base collision"));
+            assertEquals(before, simulator.mechanisms());
+        } else {
+            assertTrue(simulator.warnings().isEmpty());
+            assertEquals(new GridPoint(1, 1), simulator.mechanism(0).position());
+            assertEquals(new GridPoint(0, 1), simulator.mechanism(1).position());
         }
     }
 
