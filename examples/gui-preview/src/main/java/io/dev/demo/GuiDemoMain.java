@@ -35,22 +35,22 @@ public final class GuiDemoMain {
 
         // 提交位置
         var output = OutputSpec.of(
-                AtomPlacement.of(3, 1, OMAtom.salt().withBond(Direction.EAST, OMBonds.NORMAL.code)),
-                AtomPlacement.of(4, 1, OMAtom.water().withBond(Direction.WEST, OMBonds.NORMAL.code)));
+                AtomPlacement.of(2, 1, OMAtom.salt().withBond(Direction.EAST, OMBonds.NORMAL.code)),
+                AtomPlacement.of(3, 1, OMAtom.water().withBond(Direction.WEST, OMBonds.NORMAL.code)));
 
-        GlyphSpec calcification = OMGlyphs.calcificationSpec(2, 1);
+        GlyphSpec calcification = OMGlyphs.calcificationSpec(1, 1);
         GlyphSpec bonder = OMGlyphs.bondingSpec(1, 0, Direction.EAST);
         GLYPH_HANDLES.add(GlyphRegistry.global().register(OMGlyphs.CALCIFICATION));
         GLYPH_HANDLES.add(GlyphRegistry.global().register(OMGlyphs.BONDING));
 
-        var track = TrackBuilder.start(5, 0).west().eastSouth().east().loop();
+        var track = TrackBuilder.start(5, 0).west().south().east().loop();
 
         return new SimulationPlan(
                 List.of(// 机械臂
                         new StationarySpec(point(0, -1), Direction.EAST, 0x10, "rdfardfardfa"),
                         new StationarySpec(point(0, 1), Direction.WEST, 0x10, "fdrafdrafdra"),
                         new StationarySpec(point(5, 0), Direction.WEST, "fgggrgfgggrg", 2),
-                        new StationarySpec(point(6, 1), Direction.WEST, "rgfgggrgfggg", 2),
+                        new StationarySpec(point(5, 1), Direction.WEST, "rgfgggrgfggg", 2),
                         new StationarySpec(point(4, 0), Direction.WEST, "ggrgfgggrgfg", 2)
                         // 独立单臂活塞只在左侧伸缩，与多臂及原有机构的运动范围分离。
                         // new PistonSpec(point(-6, 2), Direction.EAST, "fwrs")

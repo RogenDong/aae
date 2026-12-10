@@ -71,7 +71,7 @@ macOS / Linux：
 ```
 
 `build` 会构建核心库和 `example` 子项目，运行各自的 JUnit 测试，并生成
-`build/libs/aae-0.4.0.jar` 以及 `examples/gui-preview/build/` 下的示例 JAR 和应用分发包。
+`build/libs/aae-0.4.2.jar` 以及 `examples/gui-preview/build/` 下的示例 JAR 和应用分发包。
 核心库测试报告位于 `build/reports/tests/test/index.html`。仅运行测试可执行
 `.\gradlew.bat test`（macOS / Linux 使用 `./gradlew test`）。
 
