@@ -204,6 +204,27 @@ GridPoint diagonal = view.grabPosition(4); // 固定 bit 下标，不是遍历�
 （`STAY`/`MOVE`/`ROTATE`，释放时为空），供动画等只读调用方归并兼容运动；
 它不推进周期、不公开逐臂持有，也不承诺整个周期一定成功。
 
+## 组件批量变换
+
+`io.dev.aae.tools.ComponentTransforms` 对一批组件声明做整体平移、旋转或镜像。批次用
+`Components` 承载机械、轨道、符文、输入和输出五个列表，可用 `Components.of(plan)` 从计划取全量，
+也可只传入选区；选区本身不必满足 `SimulationPlan` 的布局校验。
+
+```java
+var components = ComponentTransforms.Components.of(plan);
+var moved = ComponentTransforms.translate(components, 10, -4);
+var turned = ComponentTransforms.rotate(components, new GridPoint(0, 0), 1);   // 顺时针 90°
+var flipped = ComponentTransforms.mirrorHorizontal(components, 0);             // 绕 x = 0
+var flippedV = ComponentTransforms.mirrorVertical(components, 0);              // 绕 y = 0
+```
+
+- 坐标约定与引擎一致：正 x 向东、正 y 向南；旋转以 90° 为单位、正数顺时针，旋转量按模 4 归一化。
+- 变换只重写几何。机械的基座与朝向、轨道点序与闭环标志、符文锚点与朝向，以及 I/O 模板的原子坐标与键位都会被重算；静态臂的组合编码与 `InstructionTape` 对象原样沿用，指令内容、播放模式与开始周期都不会被改写。
+- **I/O 模板不支持镜像**：镜像批次里的输入和输出原样保留（同一对象、同位置、同顺序），同批次的机械、轨道与符文照常镜像。平移与旋转处理全部五类；旋转会把原子键位一起旋转，互反关系保持不变。
+- 镜像只反射机械的基座并更新基准朝向，静态臂的组合编码保持不变：分支只随基准朝向整体转动，不逐点镜像，因此镜像后的抓点布局不是原布局的世界镜像。旋转同样不改变组合编码。
+- 符文的镜像通过 `GlyphSpec.mirrored()` 表达（默认 `false`，现有构造器不变）。镜像实例先把占位局部坐标按 `(x, y) -> (x, -y)` 左右翻转，再按朝向旋转；翻转与旋转在 `Direction` 里合成一个算式，`worldPoint`/`worldOffset` 与 `GlyphContext.toLocal` 使用同一对互逆换算，非对称占位也能正确镜像，而不是只换个朝向。反算走 `GlyphSpec.localPoint`/`Direction.worldToLocal`，直接按逆映射的符号选择“世界 − 锚点”或“锚点 − 世界”，不先求世界偏移，因此锚点靠近 `long` 边界也不会提前溢出。由于翻转后的映射是反射、与自身互逆，正反换算都只检查最终坐标：占位局部坐标或锚点取到 `long` 边界时，只要结果可表示就照常返回，只有最终坐标越界才抛 `ArithmeticException`。
+- 同一轴镜像两次、旋转四次都是恒等变换；变换使用精确算术并把范围检查放在最终坐标上，镜像轴或旋转中心取到 `long` 边界时，只要结果坐标合法就能完成（例如轴上的点镜像后原地不动），只有最终坐标越界才抛 `ArithmeticException`，不会静默回绕。
+
 ## 轨道
 
 `TrackSpec` 用有序格点定义一条轨道。列表中的后继是 `+` 方向，前驱是 `-` 方向；

@@ -87,6 +87,11 @@ simulator.step();
 默认使用无限棋盘。传入宽高即可启用有界棋盘，例如 `new OrthogonalSimulator(plan, 8, 6)`。
 原点 `(0,0)` 在西北角；校验与停机规则见 [棋盘范围与越界停机](docs/RedTape.md#棋盘范围与越界停机)。
 
+## 组件批量变换
+
+`ComponentTransforms` 提供批量平移、旋转、水平镜像与垂直镜像，指令带内容不受影响；
+I/O 模板支持平移和旋转，不支持镜像。用法见[组件批量变换](docs/RedTape.md#组件批量变换)。
+
 ## 基准测试
 
 当前源码树未包含 JMH 基准代码，因此 Gradle 构建仅配置核心库与 JUnit 测试。

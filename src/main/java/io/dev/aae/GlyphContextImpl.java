@@ -97,11 +97,9 @@ final class GlyphContextImpl implements GlyphContext {
     @Override
     public GridPoint toLocal(GridPoint worldPoint) {
         Objects.requireNonNull(worldPoint, "worldPoint");
-        GlyphSpec spec = requireInstance().spec();
-        GridPoint delta = new GridPoint(
-                Math.subtractExact(worldPoint.x(), spec.position().x()),
-                Math.subtractExact(worldPoint.y(), spec.position().y()));
-        return GlyphSpec.toLocal(spec.direction(), delta);
+        // 直接在世界坐标与锚点之间做带符号减法，不先求“世界 − 锚点”的偏移：
+        // 锚点靠近 long 边界时该中间量可能溢出，而最终局部坐标完全可表示。
+        return requireInstance().spec().localPoint(worldPoint);
     }
 
     private GlyphInstance<?> requireInstance() {
