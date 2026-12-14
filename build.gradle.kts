@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "io.dev"
-version = "0.4.2"
+version = "0.4.3"
 description = "A deterministic engine for automata-driven monolithic assembly."
 
 repositories {
