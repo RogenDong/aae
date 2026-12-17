@@ -2,7 +2,6 @@ package io.dev.demo;
 
 import io.dev.aae.mech.InstructionTape;
 import io.dev.aae.mech.MechanismSpec;
-import io.dev.aae.mech.PistonSpec;
 import io.dev.aae.mech.StationarySpec;
 
 import io.dev.aae.glyph.GlyphRegistry;
@@ -183,13 +182,16 @@ public final class GuiDemoMain {
 
         private void showCycle(long cycle, int tapeLength) {
             int currentIndex = -1;
-            if (cycle >= tape.startCycle() && tape.length() > 0 && tapeLength > 0) {
+            if (cycle >= tape.startCycle() && tape.length() > 0) {
                 long elapsed = cycle - tape.startCycle();
                 if (tape.playback() == InstructionTape.Playback.LOOPING) {
                     // 统一长度决定循环节拍；落在内容之外的填充槽位不高亮任何指令。
-                    int index = (int) (elapsed % tapeLength);
-                    currentIndex = index < tape.length() ? index : -1;
+                    if (tapeLength > 0) {
+                        int index = (int) (elapsed % tapeLength);
+                        currentIndex = index < tape.length() ? index : -1;
+                    }
                 } else if (elapsed < tape.length()) {
+                    // 单次带按自身内容播放，播完不再高亮，与统一长度无关。
                     currentIndex = (int) elapsed;
                 }
             }

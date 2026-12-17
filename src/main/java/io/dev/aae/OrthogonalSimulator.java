@@ -90,10 +90,10 @@ public final class OrthogonalSimulator {
     private final long[] pendingTrackDeltaX;
     private final long[] pendingTrackDeltaY;
     /**
-     * 统一指令带长度：计划中最长原始指令带的长度。
+     * 统一指令带长度：计划中最长循环指令带的长度。
      *
-     * <p>初始化时按 {@code tape.length()} 取最大值，与各指令带的 {@code startCycle} 无关；
-     * 较短指令带在这个长度内以等待补齐，最长指令带的内容与节拍保持不变。</p>
+     * <p>初始化时按循环带的 {@code tape.length()} 取最大值，与各指令带的 {@code startCycle} 无关；
+     * 较短指令带在这个长度内以等待补齐，最长指令带的内容与节拍保持不变，单次播放的带不参与。</p>
      */
     private final int tapeLength;
 
@@ -266,15 +266,20 @@ public final class OrthogonalSimulator {
     }
 
     /**
-     * 统一指令带长度：计划中最长原始指令带的长度。
+     * 统一指令带长度：计划中最长循环指令带的长度。
      *
-     * <p>只比较 {@link InstructionTape#length()}，因此 {@code startCycle} 不参与最大值计算；
-     * 指令带为空的机构不影响结果。没有机构时返回 {@code 0}。</p>
+     * <p>只比较 {@link InstructionTape.Playback#LOOPING} 带的 {@link InstructionTape#length()}，
+     * 因此 {@code startCycle} 不参与最大值计算，单次播放的带也不参与：它们按自身长度播完即停，
+     * 不会因为别的带更长而被无限重复。没有循环带时返回 {@code 0}。</p>
      */
     private static int synchronizedTapeLength(SimulationPlan plan) {
         int longest = 0;
         for (MechanismSpec mechanism : plan.mechanisms()) {
-            longest = Math.max(longest, mechanism.tape().length());
+            InstructionTape tape = mechanism.tape();
+            if (tape.playback() != InstructionTape.Playback.LOOPING) {
+                continue;
+            }
+            longest = Math.max(longest, tape.length());
         }
         return longest;
     }
@@ -326,9 +331,10 @@ public final class OrthogonalSimulator {
     }
 
     /**
-     * 统一指令带长度：计划中最长原始指令带的长度，初始化时固定，与各带的 {@code startCycle} 无关。
+     * 统一指令带长度：计划中最长循环指令带的长度，初始化时固定，与各带的 {@code startCycle} 无关。
      *
-     * <p>模拟推进、运动预览与动画插值都应使用它读取指令，才能与 {@link #step()} 的节拍一致。</p>
+     * <p>单次播放的带不参与该长度，按自身内容播完即停。模拟推进、运动预览与动画插值都应
+     * 使用它读取指令，才能与 {@link #step()} 的节拍一致。</p>
      */
     public int tapeLength() {
         return tapeLength;

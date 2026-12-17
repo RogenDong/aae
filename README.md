@@ -92,6 +92,12 @@ simulator.step();
 `ComponentTransforms` 提供批量平移、旋转、水平镜像与垂直镜像，指令带内容不受影响；
 I/O 模板支持平移和旋转，不支持镜像。用法见[组件批量变换](docs/RedTape.md#组件批量变换)。
 
+## 指令带编译
+
+`InstructionCompiler` 提供 `compile` 与 `compileAll` 接口，将含 `C / V / B / O` 
+宏的作者源码展开为普通指令带并输出 `CompileResult`（含诊断与 `toTape()` 转换）；
+批量编译仅将循环带补齐到最长循环展开长度，单次带不补齐。用法见[宏指令与编译](docs/RedTape.md#宏指令与编译)。
+
 ## 基准测试
 
 当前源码树未包含 JMH 基准代码，因此 Gradle 构建仅配置核心库与 JUnit 测试。

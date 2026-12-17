@@ -99,6 +99,46 @@ class OrthogonalSimulatorLifecycleTest {
     }
 
     @Test
+    void oneShotTapesStayOutOfTheUnifiedLengthAndStillRun() {
+        // 统一长度只统计循环带，单次带再长也不参与：较短的循环带不会被拉长，
+        // 单次带仍按自身内容播完即停，不会因为统一长度更短而被拒绝读取。
+        InstructionTape once = InstructionTape.parse("ss", 0, InstructionTape.Playback.ONCE);
+        InstructionTape looping = InstructionTape.parse("s", 0, InstructionTape.Playback.LOOPING);
+        OrthogonalSimulator simulator = new OrthogonalSimulator(new SimulationPlan(List.of(
+                new PistonSpec(new GridPoint(0, 0), Direction.NORTH, 3, once),
+                new PistonSpec(new GridPoint(5, 0), Direction.NORTH, 3, looping))));
+        simulator.init();
+
+        assertEquals(1, simulator.tapeLength(), "统一长度只由循环带决定，应等于 1");
+
+        simulator.step();
+        assertEquals(2, simulator.mechanism(0).length());
+        assertEquals(2, simulator.mechanism(1).length());
+
+        simulator.step();
+        assertEquals(1, simulator.mechanism(0).length());
+        assertEquals(1, simulator.mechanism(1).length());
+
+        // 单次带已播完，循环带继续按自己的周期推进；两者都留在最小长度。
+        simulator.step();
+        assertEquals(1, simulator.mechanism(0).length());
+        assertEquals(1, simulator.mechanism(1).length());
+        assertFalse(simulator.isHalted());
+
+        // 全部为单次带时统一长度为 0，模拟仍按各带自身内容运行。
+        OrthogonalSimulator single = new OrthogonalSimulator(SimulationPlan.of(
+                new PistonSpec(new GridPoint(0, 0), Direction.NORTH, 2,
+                        InstructionTape.parse("s", 0, InstructionTape.Playback.ONCE))));
+        assertEquals(0, single.tapeLength());
+        single.step();
+        assertEquals(1, single.mechanism(0).length());
+        assertTrue(single.motionIntents(0).isEmpty());
+        // 单次内容播完，之后保持等待，不会回到起点重播。
+        single.step();
+        assertEquals(1, single.mechanism(0).length());
+    }
+
+    @Test
     void inputRefillsAfterTransportAndOutputConsumesAfterRelease() {
         // 输入、输出与抓点贴着 2×2 棋盘的边缘，合法布局仍可完成原有运输流程。
         SimulationPlan plan = shuttlePlan(2, List.of());
