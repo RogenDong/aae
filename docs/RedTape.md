@@ -137,10 +137,20 @@ simulator.step();
 
 ### 宏指令与编译
 
-宏只在编译期存在：`InstructionCompiler` 把作者源码展开成普通指令串，运行期只看到 `Instruction`。
-`compile(source, mechanism, tracks)` 返回 `CompileResult`（展开串、`startCycle`、`Playback`、诊断），
-`compileAll` 批量编译并只把循环带补齐到最长的循环展开长度；冲突随结果返回，不抛异常。
-`mechanism` 只提供类型、初始臂长与基座，用来推演回程；轨道按初始基座唯一匹配。
+`InstructionCompiler` 把作者草稿中的源码展开成普通指令串，构造时校验坐标、 朝向、源码非空与初始臂长 `1..3`;
+`rawTape` 原样保存并由编译器解析回报源码错误，不创建运行期机构或指令带：
+
+```java
+MechanismDraft draft = new MechanismDraft(
+        new GridPoint(0, 0), Direction.EAST, 1, true, "fdwC..f");
+CompileResult result = InstructionCompiler.compile(draft, List.of());
+List<CompileResult> batch = InstructionCompiler.compileAll(List.of(draft), List.of());
+```
+
+`compile(draft, tracks)` 返回 `CompileResult`（展开串、`startCycle`、`Playback`、诊断），
+`compileAll(drafts, tracks)` 按草稿顺序批量编译并只把循环带补齐到最长的循环展开长度；冲突随结果返回，不抛异常。
+`draft` 只提供初始基座、朝向、初始臂长与是否活塞：`isPiston` 决定 `C` 是否推演伸缩，定长臂的 `w/s` 仍占原列但不改变模拟臂长；
+轨道按初始基座唯一匹配，无匹配视为无轨道，多条匹配返回该带的歧义诊断。
 
 | 字符 | 宏 | 展开 |
 |---|---|---|

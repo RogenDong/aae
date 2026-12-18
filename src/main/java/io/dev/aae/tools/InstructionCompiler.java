@@ -74,55 +74,44 @@ public final class InstructionCompiler {
     }
 
     /**
-     * 编译一条来源指令带。
+     * 编译一条作者草稿。
      *
-     * <p>{@code mechanism} 只提供类型、初始臂长与初始基座，用来推演 {@code C} 的回程；
-     * 它已有的指令带不参与编译，也不会被修改。{@code tracks} 中唯一包含初始基座的轨道
-     * 被视为该臂的选定轨道；没有匹配按无轨道处理，多条匹配返回诊断。</p>
+     * <p>{@code mechanism} 只提供初始位置、朝向、臂长、是否活塞与源指令，
+     * 用来展开宏并推演 {@code C} 的回程；草稿本身不可变。{@code tracks} 中唯一包含初始
+     * 基座的轨道被视为该臂的选定轨道；没有匹配按无轨道处理，多条匹配返回诊断。</p>
      *
-     * @param source    作者源码，可含空白、普通指令符号与 {@code C/V/B/O}
-     * @param mechanism 提供回程推演上下文的机械臂定义
+     * @param mechanism 作者草稿，源码可含空白、普通指令符号与 {@code C/V/B/O}
      * @param tracks    候选轨道，按声明顺序
      * @return 编译结果；冲突通过诊断返回
      */
     public static CompileResult compile(
-            String source, MechanismSpec mechanism, List<TrackSpec> tracks) {
-        Objects.requireNonNull(source, "source");
+            MechanismDraft mechanism, List<TrackSpec> tracks) {
         Objects.requireNonNull(mechanism, "mechanism");
         Objects.requireNonNull(tracks, "tracks");
-        return new Expansion(source, mechanism, tracks).run();
+        return new Expansion(mechanism, tracks).run();
     }
 
     /**
-     * 批量编译多条来源指令带。
+     * 批量编译多条作者草稿。
      *
      * <p>输出与输入一一对应并保持声明顺序。全部展开完成后，只把循环播放的带补齐到其中
      * 最长的展开长度：其它循环带在新结果里尾部补 {@code .}，单次带不补齐，起始周期不变。
      * 编译失败项保留自己的诊断，其余带不受影响。</p>
      *
-     * @param sources    作者源码列表
-     * @param mechanisms 与 {@code sources} 等长的机械臂定义列表
+     * @param mechanisms 作者草稿列表
      * @param tracks     候选轨道，供每条带独立选择
      * @return 与输入等长、顺序一致的不可变结果列表
-     * @throws IllegalArgumentException 源码与机械臂数量不一致
      */
     public static List<CompileResult> compileAll(
-            List<String> sources,
-            List<? extends MechanismSpec> mechanisms,
+            List<MechanismDraft> mechanisms,
             List<TrackSpec> tracks) {
-        Objects.requireNonNull(sources, "sources");
         Objects.requireNonNull(mechanisms, "mechanisms");
         Objects.requireNonNull(tracks, "tracks");
-        if (sources.size() != mechanisms.size()) {
-            throw new IllegalArgumentException(
-                    "sources and mechanisms must have the same size: "
-                            + sources.size() + " != " + mechanisms.size());
-        }
 
-        List<CompileResult> compiled = new ArrayList<>(sources.size());
+        List<CompileResult> compiled = new ArrayList<>(mechanisms.size());
         int unifiedLength = 0;
-        for (int index = 0; index < sources.size(); index++) {
-            CompileResult result = compile(sources.get(index), mechanisms.get(index), tracks);
+        for (MechanismDraft mechanism : mechanisms) {
+            CompileResult result = compile(mechanism, tracks);
             if (result.isSuccess() && result.playback() == InstructionTape.Playback.LOOPING) {
                 unifiedLength = Math.max(unifiedLength, result.instructions().length());
             }
@@ -189,7 +178,7 @@ public final class InstructionCompiler {
         private final char[] author;
         /** 前导显式等待的数量：既是该带的起始周期，也是诊断里作者列编号的偏移。 */
         private final long startCycle;
-        private final MechanismSpec mechanism;
+        private final MechanismDraft mechanism;
         private final TrackSpec track;
         private final int initialTrackIndex;
         private final List<Slot> slots = new ArrayList<>();
@@ -201,8 +190,9 @@ public final class InstructionCompiler {
         private boolean newBlock;
         private int truncateAt = Integer.MAX_VALUE;
 
-        private Expansion(String source, MechanismSpec mechanism, List<TrackSpec> tracks) {
+        private Expansion(MechanismDraft mechanism, List<TrackSpec> tracks) {
             this.mechanism = mechanism;
+            String source = mechanism.rawTape();
             long waits = 0;
             StringBuilder authorBuilder = new StringBuilder(source.length());
             boolean leading = true;
@@ -233,7 +223,7 @@ public final class InstructionCompiler {
             TrackSpec selected = null;
             int selectedIndex = 0;
             for (TrackSpec candidate : tracks) {
-                int position = candidate.points().indexOf(mechanism.initialPosition());
+                int position = candidate.points().indexOf(mechanism.position());
                 if (position < 0) {
                     continue;
                 }
@@ -247,7 +237,7 @@ public final class InstructionCompiler {
             }
             if (selectedIndex == -2) {
                 diagnostics.add("ambiguous track: more than one track contains base "
-                        + mechanism.initialPosition());
+                        + mechanism.position());
                 this.track = null;
                 this.initialTrackIndex = 0;
             } else {
@@ -362,9 +352,9 @@ public final class InstructionCompiler {
             }
             boolean grabbing = false;
             long rotation = 0;
-            int length = mechanism.initialLength();
+            int length = mechanism.length();
             int trackPosition = initialTrackIndex;
-            boolean piston = mechanism.supportsInstruction(Instruction.EXTEND_PISTON);
+            boolean piston = mechanism.isPiston();
             int pointCount = track == null ? 0 : track.points().size();
 
             for (int index = resetFrom; index < column; index++) {
@@ -399,13 +389,13 @@ public final class InstructionCompiler {
             if (grabbing) {
                 reset.add(Instruction.RELEASE);
             }
-            while (length > mechanism.initialLength()) {
+            while (length > mechanism.length()) {
                 reset.add(Instruction.RETRACT_PISTON);
                 length--;
             }
             appendRotation(reset, rotation);
             appendTrackReturn(reset, trackPosition - initialTrackIndex, pointCount);
-            while (length < mechanism.initialLength()) {
+            while (length < mechanism.length()) {
                 reset.add(Instruction.EXTEND_PISTON);
                 length++;
             }
