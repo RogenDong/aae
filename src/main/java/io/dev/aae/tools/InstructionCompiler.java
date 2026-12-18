@@ -16,7 +16,7 @@ import java.util.Objects;
  *
  * <ul>
  *   <li>{@code C} 回程 Reset：按编译期静态推演的手臂状态补齐返回指令；</li>
- *   <li>{@code V} 重复 Repeat：把当前已编译块原样复制到后续列；</li>
+ *   <li>{@code V} 重复 Repeat：把当前已编译块原样复制，每个 {@code V} 从自己的作者列开始写入；</li>
  *   <li>{@code B} 停机 Halt：把整条带标记为单次播放，并截断其后的作者内容；</li>
  *   <li>{@code O} 闲置 Idle：从上一段工作末尾等待到 {@code O} 所在列。</li>
  * </ul>
@@ -214,9 +214,9 @@ public final class InstructionCompiler {
                 diagnostics.add("source has " + author.length + " author columns, above the maximum "
                         + InstructionTape.MAX_LENGTH);
             }
-            for (int index = 0; index < author.length; index++) {
+            for (char c : author) {
                 Slot slot = new Slot();
-                slot.kind = author[index] == '.' ? Kind.RESERVED : Kind.PENDING;
+                slot.kind = c == '.' ? Kind.RESERVED : Kind.PENDING;
                 slots.add(slot);
             }
 
@@ -301,17 +301,19 @@ public final class InstructionCompiler {
         }
 
         /**
-         * 展开一组连续 {@code V}：整组只用一份原块快照，第一份写在自己的作者列，
-         * 后续副本紧跟前一份末尾；返回组内最后一个作者列。
+         * 展开一组仅由 {@code .} 隔开的 {@code V}：整组只用一份原块快照、不递归复制，
+         * 每个 {@code V} 从自己的作者列开始写入；只有当前 {@code V} 的列、显式预留的
+         * {@code .} 与源码末尾之外的空位可写，重叠时报冲突。返回组内最后一个作者列。
          */
         private int expandRepeat(int first) {
-            int end = first;
-            while (end < author.length && author[end] == 'V') {
-                end++;
-            }
-            // 组内作者列改为可覆盖的空位，避免第一份副本自身的列被当成后续动作。
-            for (int column = first; column < end; column++) {
-                slots.get(column).kind = Kind.RESERVED;
+            List<Integer> columns = new ArrayList<>();
+            columns.add(first);
+            for (int scan = first + 1; scan < author.length; scan++) {
+                if (author[scan] == 'V') {
+                    columns.add(scan);
+                } else if (author[scan] != '.') {
+                    break;
+                }
             }
 
             int sourceEnd = Math.max(lastEnd, lastRepeat);
@@ -320,25 +322,22 @@ public final class InstructionCompiler {
                 snapshot.add(column < slots.size() ? symbolAt(column) : Instruction.WAIT);
             }
 
-            // 先在写槽之前按 long 预估整组展开长度：无界复制要变成诊断，而不是耗尽内存或溢出。
-            int target = first;
-            long projectedEnd = (long) first + (long) snapshot.size() * (end - first);
-            if (projectedEnd > InstructionTape.MAX_LENGTH) {
-                throw conflict(first, "Repeat expands the tape to " + projectedEnd
-                        + " instructions, above the maximum " + InstructionTape.MAX_LENGTH);
-            }
-            for (int column = first; column < end; column++) {
-                if (target < lastEnd) {
-                    throw conflict(column, "Repeat target overlaps the previous compiled block");
+            int lastColumn = first;
+            for (int column : columns) {
+                // 逐份按实际作者列加快照长度检查上限，避免写槽前分配越界内容或整数溢出。
+                long projectedEnd = (long) column + snapshot.size();
+                if (projectedEnd > InstructionTape.MAX_LENGTH) {
+                    throw conflict(column, "Repeat expands the tape to " + projectedEnd
+                            + " instructions, above the maximum " + InstructionTape.MAX_LENGTH);
                 }
                 for (int offset = 0; offset < snapshot.size(); offset++) {
-                    write(target + offset, snapshot.get(offset), -1, column);
+                    write(column + offset, snapshot.get(offset), column, column);
                 }
-                target += snapshot.size();
+                lastEnd = Math.max(lastEnd, (int) projectedEnd);
+                lastColumn = column;
             }
-            lastEnd = target;
             newBlock = true;
-            return end - 1;
+            return lastColumn;
         }
 
         /**

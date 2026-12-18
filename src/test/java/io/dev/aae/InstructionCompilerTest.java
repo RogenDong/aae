@@ -59,24 +59,43 @@ class InstructionCompilerTest {
     }
 
     @Test
-    void repeatCopiesOneSnapshotAndPacksLaterCopies() {
-        // 单次 V 复制上一块：源块含内部等待。连续多个 V 算同一组，只用一份原始快照，
-        // 后续副本紧跟前一份末尾，而不是在各自作者列上递归复制。
+    void repeatCopiesOneSnapshotAtEachAuthorColumn() {
+        // 单次 V 复制上一块，源块含内部等待。多个 V 若只由 . 隔开仍属同一组，共用一份
+        // 原始块快照且不递归复制：每个 V 从自己的作者列开始写入，多留的 . 保留为等待。
         assertEquals("fdafda", success("fdaV").instructions());
         assertEquals("fd.afd.a", success("f d . a V").instructions());
-        assertEquals("fdafdafda", success("fdaV V").instructions());
-        assertEquals(success("fdaV V").instructions(), success("fdaVV").instructions());
+        assertEquals("fdafdafda", success("fdaV..V").instructions());
+        assertEquals("fdafda.fda", success("fdaV...V").instructions());
+        // 组结束后进入新块：后面的 d 成为下一份 V 的快照，不会再连成前面的大块。
+        assertEquals("fdafda.fdad..d", success("fdaV...V..d..V").instructions());
     }
 
     @Test
-    void repeatConflictsWithFollowingAuthorColumns() {
-        // 复制会把后续作者列挤到展开区间里：作者必须留够列距，冲突通过诊断返回而不是抛异常。
-        CompileResult conflict = InstructionCompiler.compile(stationary("fdaVVd"), List.of());
+    void repeatRequiresRoomAtEachAuthorColumn() {
+        // 每个 V 从自己的作者列写入，不再把整组 V 的列标为可覆盖，也不把副本顺延到前一份
+        // 末尾：相邻或仅隔一个 . 的后一个 V 列在第 4 列冲突（列号从 0 起），空白不占列所以
+        // fdaVV 与 fdaV V 一致；冲突通过诊断返回，不保留部分指令串。
+        for (String source : List.of("fdaVV", "fdaV V")) {
+            CompileResult conflict = InstructionCompiler.compile(stationary(source), List.of());
+            assertFalse(conflict.isSuccess());
+            assertEquals("", conflict.instructions());
+            assertTrue(conflict.diagnostics().get(0).contains("collides with column 4"),
+                    () -> conflict.diagnostics().toString());
+        }
 
-        assertFalse(conflict.isSuccess());
-        assertEquals("", conflict.instructions());
-        assertTrue(conflict.diagnostics().get(0).contains("collides with column 5"),
-                () -> conflict.diagnostics().toString());
+        // fdaV.V 只留了一个等待列，仍少一列：第二个 V 的列被第一份副本覆盖，在第 5 列冲突。
+        CompileResult shortGap = InstructionCompiler.compile(stationary("fdaV.V"), List.of());
+        assertFalse(shortGap.isSuccess());
+        assertEquals("", shortGap.instructions());
+        assertTrue(shortGap.diagnostics().get(0).contains("collides with column 5"),
+                () -> shortGap.diagnostics().toString());
+
+        // 普通指令同样只可占用预留等待或空位：fdaV.d 的副本占满 3..5 列，与第 5 列的 d 冲突。
+        CompileResult ordinary = InstructionCompiler.compile(stationary("fdaV.d"), List.of());
+        assertFalse(ordinary.isSuccess());
+        assertEquals("", ordinary.instructions());
+        assertTrue(ordinary.diagnostics().get(0).contains("collides with column 5"),
+                () -> ordinary.diagnostics().toString());
     }
 
     @Test
@@ -225,17 +244,17 @@ class InstructionCompilerTest {
 
     @Test
     void expansionsAboveTheTapeLimitBecomeDiagnostics() {
-        // 编译期展开与运行期共用同一上限：过长源码、以及作者列不长但复制次数失控的 Repeat
-        // 都在写槽之前就返回诊断，不会先分配巨量槽位或整数溢出。
+        // 编译期展开与运行期共用同一上限：过长源码、以及长度超过上限一半的源块加单个 V
+        // 都在写槽之前按实际作者列加快照长度返回诊断，不会先分配巨量槽位或整数溢出。
         CompileResult tooLongSource = InstructionCompiler.compile(
                 stationary("f".repeat(InstructionTape.MAX_LENGTH + 1)), List.of());
         assertFalse(tooLongSource.isSuccess());
         assertTrue(tooLongSource.diagnostics().get(0).contains("above the maximum"),
                 () -> tooLongSource.diagnostics().toString());
 
-        String runawayRepeat = "fd" + "V".repeat(40_000);
+        String oversizedBlock = "f".repeat(InstructionTape.MAX_LENGTH / 2 + 1) + "V";
         CompileResult tooLongExpansion = InstructionCompiler.compile(
-                stationary(runawayRepeat), List.of());
+                stationary(oversizedBlock), List.of());
         assertFalse(tooLongExpansion.isSuccess());
         assertTrue(tooLongExpansion.diagnostics().get(0).contains("above the maximum"),
                 () -> tooLongExpansion.diagnostics().toString());
